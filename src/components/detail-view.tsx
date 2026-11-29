@@ -4,25 +4,28 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect } from "react";
 import { usePublicDocument } from "@/lib/use-public-data";
+import { archiveListHref, readArchiveFilters } from "@/lib/public-archive";
 import { GenerationName } from "@/components/generation-name";
 import type { Activity, Project } from "@/types/content";
 import { trackAnalyticsEvent } from "@/lib/analytics-consent";
+import { readLinkTitles } from "@/lib/activity-links";
 
 export function ActivityDetail() {
   const params = useSearchParams();
+  const listHref = archiveListHref("activities", readArchiveFilters("activities", params));
   const id = params.get("id");
   const { item: activity, loading, error, retry } = usePublicDocument<Activity>("activities", id ?? params.get("slug"), id === null);
   useDocumentTitle(activity?.title);
 
   if (loading) return <DetailLoading />;
-  if (error) return <DetailError href="/activities" label="활동 목록" onRetry={retry} />;
-  if (!activity) return <DetailMissing href="/activities" label="활동 목록" />;
+  if (error) return <DetailError href={listHref} label="활동 목록" onRetry={retry} />;
+  if (!activity) return <DetailMissing href={listHref} label="활동 목록" />;
 
   return (
     <article className="detail-page container">
-      <Link className="back-link" href="/activities">← 활동 목록</Link>
+      <Link className="back-link" href={listHref}>← 활동 목록</Link>
       <header className="detail-header">
-        <div className="card-meta"><span>{activity.category}</span><span>{activity.status}</span></div>
+        <div className="card-meta"><span className="card-category">{activity.category}</span><span className="card-status">{activity.status}</span></div>
         <h1>{activity.title}</h1>
         <p>{activity.summary}</p>
         <dl className="detail-meta">
@@ -34,7 +37,7 @@ export function ActivityDetail() {
       </header>
       <div className="detail-content">
         <p>{activity.content || activity.summary}</p>
-        {Boolean(activity.links?.length) && <LinkList links={activity.links!} />}
+        {Boolean(activity.links?.length) && <LinkList links={activity.links!} linkTitles={activity.linkTitles} />}
       </div>
     </article>
   );
@@ -42,30 +45,31 @@ export function ActivityDetail() {
 
 export function ProjectDetail() {
   const params = useSearchParams();
+  const listHref = archiveListHref("projects", readArchiveFilters("projects", params));
   const id = params.get("id");
   const { item: project, loading, error, retry } = usePublicDocument<Project>("projects", id ?? params.get("slug"), id === null);
   useDocumentTitle(project?.title);
 
   if (loading) return <DetailLoading />;
-  if (error) return <DetailError href="/projects" label="프로젝트 목록" onRetry={retry} />;
-  if (!project) return <DetailMissing href="/projects" label="프로젝트 목록" />;
+  if (error) return <DetailError href={listHref} label="프로젝트 목록" onRetry={retry} />;
+  if (!project) return <DetailMissing href={listHref} label="프로젝트 목록" />;
 
   const sections = [
-    ["Description", project.description], ["Problem", project.problem], ["Solution", project.solution], ["Result", project.result],
+    ["프로젝트 소개", project.description], ["해결할 문제", project.problem], ["해결 과정", project.solution], ["결과", project.result],
   ].filter(([, value]) => value);
 
   return (
     <article className="detail-page container">
-      <Link className="back-link" href="/projects">← 프로젝트 목록</Link>
+      <Link className="back-link" href={listHref}>← 프로젝트 목록</Link>
       <header className="detail-header">
-        <p className="eyebrow">Project · <GenerationName id={project.generation} /></p>
+        {project.generation && <p className="project-generation"><GenerationName id={project.generation} /></p>}
         <h1>{project.title}</h1>
         <p>{project.summary}</p>
         {Boolean(project.techStack?.length) && <ul className="tag-list">{project.techStack?.map((item) => <li key={item}>{item}</li>)}</ul>}
       </header>
       <div className="detail-content">
         {sections.length ? sections.map(([title, value]) => <section key={title}><h2>{title}</h2><p>{value}</p></section>) : <p>검증된 프로젝트 자료를 정리한 뒤 공개합니다.</p>}
-        {Boolean(project.members?.length) && <section><h2>Team</h2><ul className="tag-list" aria-label="프로젝트 참여 구성원">{project.members?.map((member) => <li key={member}>{member}</li>)}</ul></section>}
+        {Boolean(project.members?.length) && <section><h2>참여 구성원</h2><ul className="tag-list" aria-label="프로젝트 참여 구성원">{project.members?.map((member) => <li key={member}>{member}</li>)}</ul></section>}
         <div className="detail-actions">
           {safeHref(project.github) && <a className="button" href={safeHref(project.github)!} target="_blank" rel="noreferrer" onClick={() => trackAnalyticsEvent("project_github_click")}>GitHub ↗</a>}
           {safeHref(project.demo) && <a className="button button-secondary" href={safeHref(project.demo)!} target="_blank" rel="noreferrer">Live demo ↗</a>}
@@ -75,8 +79,11 @@ export function ProjectDetail() {
   );
 }
 
-function LinkList({ links }: { links: string[] }) {
-  return <ul className="detail-links">{links.map((link) => safeHref(link) && <li key={link}><a href={link} target="_blank" rel="noopener noreferrer">{new URL(link).hostname} 관련 링크 ↗</a></li>)}</ul>;
+function LinkList({ links, linkTitles }: { links: string[]; linkTitles?: Activity["linkTitles"] }) {
+  const titles = readLinkTitles(linkTitles);
+  return <ul className="detail-links">{links.map((link, index) => safeHref(link) &&
+    <li key={`${index}-${link}`}><a href={link} target="_blank" rel="noopener noreferrer">{titles.get(link) || link.replace(/^https?:\/\//i, "")} <span aria-hidden="true">↗</span></a></li>
+  )}</ul>;
 }
 
 function DetailLoading() {

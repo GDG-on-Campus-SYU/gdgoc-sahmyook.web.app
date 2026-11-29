@@ -1,7 +1,7 @@
 export type AdminField = {
   name: string;
   label: string;
-  kind?: "text" | "url" | "textarea" | "date" | "number" | "checkbox" | "select" | "list" | "faq" | "generation-list" | "generation-history" | "multi-select";
+  kind?: "text" | "url" | "textarea" | "date" | "time" | "number" | "checkbox" | "select" | "list" | "faq" | "generation-list" | "generation-history" | "multi-select";
   required?: boolean;
   options?: string[];
 };
@@ -16,7 +16,7 @@ export type AdminCollection = {
 
 export const adminCollections: AdminCollection[] = [
   {
-    name: "activities", label: "Activities", singular: "활동", titleField: "title",
+    name: "activities", label: "활동", singular: "활동", titleField: "title",
     fields: [
       { name: "title", label: "활동명", required: true },
       { name: "slug", label: "Slug", required: true },
@@ -29,21 +29,21 @@ export const adminCollections: AdminCollection[] = [
       { name: "generation", label: "기수", kind: "select", required: true },
       { name: "host", label: "담당자" },
       { name: "participants", label: "참여 인원" },
-      { name: "links", label: "관련 링크 (한 줄에 하나)", kind: "list" },
+      { name: "links", label: "관련 링크 (한 줄에 URL 또는 자료 이름 | URL)", kind: "list" },
       { name: "order", label: "표시 순서", kind: "number" },
       { name: "published", label: "공개", kind: "checkbox" },
     ],
   },
   {
-    name: "projects", label: "Projects", singular: "프로젝트", titleField: "title",
+    name: "projects", label: "프로젝트", singular: "프로젝트", titleField: "title",
     fields: [
       { name: "title", label: "프로젝트명", required: true },
       { name: "slug", label: "Slug", required: true },
       { name: "summary", label: "한 줄 소개", kind: "textarea", required: true },
       { name: "description", label: "상세 설명", kind: "textarea" },
-      { name: "problem", label: "Problem", kind: "textarea" },
-      { name: "solution", label: "Solution", kind: "textarea" },
-      { name: "result", label: "Result", kind: "textarea" },
+      { name: "problem", label: "해결하려던 문제", kind: "textarea" },
+      { name: "solution", label: "해결 방법", kind: "textarea" },
+      { name: "result", label: "결과", kind: "textarea" },
       { name: "members", label: "참여 구성원 (한 줄에 한 명)", kind: "list" },
       { name: "techStack", label: "기술 스택 (한 줄에 하나)", kind: "list" },
       { name: "github", label: "GitHub URL", kind: "url" },
@@ -54,7 +54,7 @@ export const adminCollections: AdminCollection[] = [
     ],
   },
   {
-    name: "members", label: "People", singular: "구성원", titleField: "name",
+    name: "members", label: "구성원", singular: "구성원", titleField: "name",
     fields: [
       { name: "name", label: "이름", required: true },
       { name: "role", label: "역할", kind: "select", required: true, options: ["Organizer", "Team Member", "Member"] },
@@ -70,12 +70,13 @@ export const adminCollections: AdminCollection[] = [
     ],
   },
   {
-    name: "recruitment", label: "Recruit", singular: "모집", titleField: "title",
+    name: "recruitment", label: "모집", singular: "모집", titleField: "title",
     fields: [
       { name: "title", label: "제목", required: true },
       { name: "description", label: "안내", kind: "textarea", required: true },
       { name: "startDate", label: "시작일", kind: "date" },
       { name: "endDate", label: "종료일", kind: "date" },
+      { name: "endTime", label: "마감 시각 (한국시간)", kind: "time" },
       { name: "applyUrl", label: "지원 URL", kind: "url" },
       { name: "status", label: "모집 상태", kind: "select", required: true, options: ["upcoming", "open", "closed"] },
       { name: "process", label: "모집 절차 (한 줄에 한 단계)", kind: "list" },
@@ -85,7 +86,7 @@ export const adminCollections: AdminCollection[] = [
     ],
   },
   {
-    name: "generations", label: "Generations", singular: "기수", titleField: "label",
+    name: "generations", label: "기수", singular: "기수", titleField: "label",
     fields: [
       { name: "label", label: "표시 이름", required: true },
       { name: "order", label: "표시 순서", kind: "number" },
