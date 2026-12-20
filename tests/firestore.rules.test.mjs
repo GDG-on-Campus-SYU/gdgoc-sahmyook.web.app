@@ -270,6 +270,32 @@ test("new activity and project slugs match the ID, existing shared slugs remain 
 test("users cannot grant themselves an editor role", async () => {
   await seed();
   const memberUser = environment.authenticatedContext("member-user").firestore();
+  const stranger = environment.authenticatedContext("no-user-doc").firestore();
   await assertFails(setDoc(doc(memberUser, "users", "member-user"), { role: "admin" }));
-  assert.ok(true);
+  await assertFails(getDoc(doc(stranger, "activities", "private")));
+  await assertFails(setDoc(doc(stranger, "activities", "stranger"), activity({ slug: "stranger" })));
+});
+
+test("visible member consent metadata cannot be stripped or empty, and malformed dates or empty required text are rejected", async () => {
+  await seed();
+  const editor = environment.authenticatedContext("editor-user").firestore();
+  const visibleMember = doc(editor, "members", "visible");
+  const visibleMeta = doc(editor, "internalMetadata", "members", "documents", "visible");
+
+  await assertFails(setDoc(visibleMeta, { updatedBy: "editor-user" }));
+  await assertFails(updateDoc(visibleMeta, { consentConfirmedBy: "" }));
+  await assertSucceeds(updateDoc(visibleMeta, { updatedBy: "editor-user" }));
+  await assertFails(setDoc(doc(editor, "activities", "empty-title"), activity({ slug: "empty-title", title: "" })));
+  await assertFails(setDoc(doc(editor, "activities", "bad-date"), activity({ slug: "bad-date", startDate: "2026.09.28" })));
+  await assertFails(setDoc(doc(editor, "recruitment", "bad-date"), {
+    title: "모집", description: "설명", status: "open", endDate: "2026.09.12", applyUrl: "https://example.test/apply", published: true,
+  }));
+
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "members", "legacy-unmigrated"), member({
+      visible: true, consentConfirmedAt: Timestamp.now(), consentConfirmedBy: "old-admin",
+    }));
+  });
+  await assertSucceeds(setAdminArchived(await getDoc(doc(editor, "members", "legacy-unmigrated")), true, "editor-user"));
+  assert.equal((await getDoc(visibleMember)).get("visible"), true);
 });

@@ -1,10 +1,147 @@
 rules_version = '2';
 
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Access: owner-only read; server/admin-console managed (no client writes)
+// Fields:
+//   - role: string ('admin' | 'editor' | ...)
+//
+// Collection: members
+// Document ID: {id}
+// Access: public read when visible == true; editor read/create/update; no delete
+// Fields:
+//   - name: string (required, 1..120 chars)
+//   - role: string (required, 'Organizer' | 'Team Member' | 'Member')
+//   - position: string (optional, <= 200 chars)
+//   - generation: string (optional legacy, <= 120 chars; either generation != '' or activityGenerations non-empty)
+//   - activityGenerations: list (optional, <= 20 items)
+//   - generationHistory: list (optional, <= 20 items)
+//   - description: string (optional, <= 5000 chars)
+//   - github, linkedin, website, profileImage: string (optional, '' or http(s):// URL, <= 2048 chars)
+//   - visible: bool (required; when true, requires non-archived state and consent metadata in internalMetadata/members/documents/{id})
+//   - order: number (optional)
+//   - createdAt, updatedAt, archivedAt: timestamp (optional audit/archive fields)
+//
+// Collection: activities
+// Document ID: {id} (matches slug on create; legacy mismatched slugs stay immutable on update)
+// Access: public read when published == true; editor read/create/update; no delete
+// Fields:
+//   - title: string (required, 1..300 chars)
+//   - slug: string (required, 1..200 chars)
+//   - summary: string (required, 1..2000 chars)
+//   - content: string (optional, <= 100000 chars)
+//   - category: string (required, 'Study' | 'Session' | 'Project' | 'Networking' | 'Hackathon' | 'Collaboration')
+//   - startDate, endDate: string (optional, '' or ISO YYYY-MM-DD, endDate >= startDate when both set)
+//   - status: string (required, '예정' | '진행 중' | '종료')
+//   - generation: string (optional, <= 120 chars)
+//   - participants: string (optional, <= 200 chars)
+//   - host: string (optional, <= 300 chars)
+//   - links, linkTitles: list (optional, <= 50 items each)
+//   - published: bool (required)
+//   - order: number (optional)
+//   - createdAt, updatedAt, archivedAt: timestamp (optional)
+//
+// Collection: projects
+// Document ID: {id} (matches slug on create; legacy mismatched slugs stay immutable on update)
+// Access: public read when published == true; editor read/create/update; no delete
+// Fields:
+//   - title: string (required, 1..300 chars)
+//   - slug: string (required, 1..200 chars)
+//   - summary: string (required, 1..2000 chars)
+//   - description, problem, solution, result: string (optional, <= 50000 chars each)
+//   - members: list (optional, <= 100 items)
+//   - techStack: list (optional, <= 50 items)
+//   - github, demo: string (optional, '' or http(s):// URL, <= 2048 chars)
+//   - generation: string (optional, <= 120 chars)
+//   - published: bool (required)
+//   - order: number (optional)
+//   - createdAt, updatedAt, archivedAt: timestamp (optional)
+//
+// Collection: recruitment
+// Document ID: {id}
+// Access: public read when published == true; editor read/create/update; no delete
+// Fields:
+//   - title: string (required, 1..300 chars)
+//   - description: string (required, 1..20000 chars)
+//   - startDate, endDate: string (optional, '' or ISO YYYY-MM-DD, endDate >= startDate when both set)
+//   - endTime: string (optional, '' or HH:MM 24h; non-empty requires valid ISO endDate)
+//   - applyUrl: string (optional, '' or http(s):// URL, <= 2048 chars; required non-empty when status == 'open')
+//   - status: string (required, 'upcoming' | 'open' | 'closed')
+//   - process: list (optional, <= 20 items)
+//   - roles: list (optional, <= 5 items, only 'Member' | 'Team Member')
+//   - faq: list (optional, <= 50 items)
+//   - published: bool (required)
+//   - createdAt, updatedAt, archivedAt: timestamp (optional)
+//
+// Collection: generations
+// Document ID: 'current' (public pointer) or catalog {id}
+// Access: 'current' public read; catalog entries public read when published == true; editor create/update; no delete
+// Fields (current):
+//   - generationId: string (required, 1..120 chars, != 'current', references published non-archived catalog entry)
+//   - label: string (required, 1..120 chars, matches referenced catalog entry label)
+//   - published: bool (required, must be true)
+//   - updatedAt: timestamp (required)
+// Fields (catalog {id}):
+//   - label: string (required, 1..120 chars)
+//   - published: bool (required)
+//   - order: number (optional)
+//   - createdAt, updatedAt, archivedAt: timestamp (optional)
+//
+// Collection: internalMetadata/{collectionId}/documents/{id}
+// Document ID: {id} under allowed collectionIds ('members', 'activities', 'projects', 'recruitment', 'generations')
+// Access: editor read/create/update; no delete
+// Fields:
+//   - createdBy, updatedBy, archivedBy: string (optional, <= 256 chars)
+//   - consentConfirmedAt: timestamp (optional; members only; required when members/{id}.visible == true)
+//   - consentConfirmedBy: string (optional, <= 256 chars; members only; required 1..256 chars when members/{id}.visible == true)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
     function isEditor() {
-      return request.auth != null
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'editor'];
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in ['admin', 'editor'];
+    }
+
+    function isNonEmptyString(value, maxLen) {
+      return value is string && value.size() > 0 && value.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalList(data, field, maxLen) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxLen);
+    }
+
+    function isOptionalUrl(data, field) {
+      return !(field in data)
+        || (data[field] is string && data[field].size() <= 2048
+          && (data[field] == '' || data[field].matches('https?://.+')));
+    }
+
+    function isValidIsoDate(value) {
+      return value is string
+        && value.matches('[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])');
     }
 
     function hasAuditFields(data) {
@@ -14,33 +151,58 @@ service cloud.firestore {
     }
 
     function hasValidDates(data) {
-      return (!('startDate' in data) || data.startDate is string)
-        && (!('endDate' in data) || data.endDate is string)
+      return (!('startDate' in data) || (data.startDate is string && (data.startDate == '' || isValidIsoDate(data.startDate))))
+        && (!('endDate' in data) || (data.endDate is string && (data.endDate == '' || isValidIsoDate(data.endDate))))
         && (!('startDate' in data) || !('endDate' in data)
           || data.startDate == '' || data.endDate == '' || data.endDate >= data.startDate);
     }
 
     function validArchiveTransition(data, field) {
-      return !data[field] || (!('archivedAt' in data)
-        && (request.method == 'create' || !('archivedAt' in resource.data)));
+      return field in data && data[field] is bool
+        && (!data[field] || (!('archivedAt' in data)
+          && (request.method == 'create' || !('archivedAt' in resource.data))));
     }
 
     function validSlug(id, data) {
-      return data.slug == id || (request.method == 'update' && data.slug == resource.data.slug);
+      return 'slug' in data
+        && (data.slug == id || (request.method == 'update' && 'slug' in resource.data && data.slug == resource.data.slug));
+    }
+
+    function hasValidConsentData(data) {
+      return 'consentConfirmedAt' in data
+        && data.consentConfirmedAt is timestamp
+        && 'consentConfirmedBy' in data
+        && isNonEmptyString(data.consentConfirmedBy, 256);
+    }
+
+    function hasValidMemberConsent(id) {
+      let metadata = /databases/$(database)/documents/internalMetadata/members/documents/$(id);
+      return existsAfter(metadata) && hasValidConsentData(getAfter(metadata).data);
+    }
+
+    function requiresMemberConsent(collectionId, id) {
+      let memberDoc = /databases/$(database)/documents/members/$(id);
+      return collectionId == 'members'
+        && existsAfter(memberDoc)
+        && getAfter(memberDoc).data.get('visible', false) == true;
     }
 
     function currentMatchesCatalog(id, data) {
       let pointer = /databases/$(database)/documents/generations/current;
       return !existsAfter(pointer) || getAfter(pointer).data.get('generationId', '') != id
-        || (data.published && !('archivedAt' in data) && getAfter(pointer).data.label == data.label);
+        || (data.published && !('archivedAt' in data) && getAfter(pointer).data.get('label', '') == data.label);
     }
 
     function catalogMatchesCurrent(data) {
       let entry = /databases/$(database)/documents/generations/$(data.generationId);
       return data.generationId != 'current' && existsAfter(entry)
-        && getAfter(entry).data.published == true && !('archivedAt' in getAfter(entry).data)
-        && getAfter(entry).data.label == data.label;
+        && getAfter(entry).data.get('published', false) == true && !('archivedAt' in getAfter(entry).data)
+        && getAfter(entry).data.get('label', '') == data.label;
     }
+
+    // ===============================================================
+    // Domain Validators (called in both create and update rules)
+    // ===============================================================
 
     function isValidActivity(data) {
       return data.keys().hasOnly([
@@ -48,16 +210,19 @@ service cloud.firestore {
           'status', 'generation', 'participants', 'host', 'links', 'linkTitles', 'published',
           'order', 'createdAt', 'updatedAt', 'archivedAt'
         ])
-        && data.title is string && data.slug is string && data.summary is string
+        && data.keys().hasAll(['title', 'slug', 'summary', 'category', 'status', 'published'])
+        && isNonEmptyString(data.title, 300)
+        && isNonEmptyString(data.slug, 200)
+        && isNonEmptyString(data.summary, 2000)
         && data.category in ['Study', 'Session', 'Project', 'Networking', 'Hackathon', 'Collaboration']
         && data.status in ['예정', '진행 중', '종료']
         && data.published is bool
-        && (!('content' in data) || data.content is string)
-        && (!('generation' in data) || data.generation is string)
-        && (!('participants' in data) || data.participants is string)
-        && (!('host' in data) || data.host is string)
-        && (!('links' in data) || data.links is list)
-        && (!('linkTitles' in data) || data.linkTitles is list)
+        && isOptionalString(data, 'content', 100000)
+        && isOptionalString(data, 'generation', 120)
+        && isOptionalString(data, 'participants', 200)
+        && isOptionalString(data, 'host', 300)
+        && isOptionalList(data, 'links', 50)
+        && isOptionalList(data, 'linkTitles', 50)
         && (!('order' in data) || data.order is number)
         && hasValidDates(data) && hasAuditFields(data);
     }
@@ -68,17 +233,20 @@ service cloud.firestore {
           'members', 'techStack', 'github', 'demo', 'generation', 'published', 'order',
           'createdAt', 'updatedAt', 'archivedAt'
         ])
-        && data.title is string && data.slug is string && data.summary is string
+        && data.keys().hasAll(['title', 'slug', 'summary', 'published'])
+        && isNonEmptyString(data.title, 300)
+        && isNonEmptyString(data.slug, 200)
+        && isNonEmptyString(data.summary, 2000)
         && data.published is bool
-        && (!('description' in data) || data.description is string)
-        && (!('problem' in data) || data.problem is string)
-        && (!('solution' in data) || data.solution is string)
-        && (!('result' in data) || data.result is string)
-        && (!('members' in data) || data.members is list)
-        && (!('techStack' in data) || data.techStack is list)
-        && (!('github' in data) || (data.github is string && (data.github == '' || data.github.matches('https?://.+'))))
-        && (!('demo' in data) || (data.demo is string && (data.demo == '' || data.demo.matches('https?://.+'))))
-        && (!('generation' in data) || data.generation is string)
+        && isOptionalString(data, 'description', 50000)
+        && isOptionalString(data, 'problem', 50000)
+        && isOptionalString(data, 'solution', 50000)
+        && isOptionalString(data, 'result', 50000)
+        && isOptionalList(data, 'members', 100)
+        && isOptionalList(data, 'techStack', 50)
+        && isOptionalUrl(data, 'github')
+        && isOptionalUrl(data, 'demo')
+        && isOptionalString(data, 'generation', 120)
         && (!('order' in data) || data.order is number)
         && hasAuditFields(data);
     }
@@ -89,26 +257,23 @@ service cloud.firestore {
           'github', 'linkedin', 'website', 'profileImage', 'visible', 'order',
           'createdAt', 'updatedAt', 'archivedAt'
         ])
-        && data.name is string
+        && data.keys().hasAll(['name', 'role', 'visible'])
+        && isNonEmptyString(data.name, 120)
         && data.role in ['Organizer', 'Team Member', 'Member']
         && data.visible is bool
-        && (!('position' in data) || data.position is string)
-        && (!('generation' in data) || data.generation is string)
-        && (!('activityGenerations' in data) || data.activityGenerations is list)
-        && (!('generationHistory' in data) || (data.generationHistory is list && data.generationHistory.size() <= 20))
+        && isOptionalString(data, 'position', 200)
+        && isOptionalString(data, 'generation', 120)
+        && isOptionalList(data, 'activityGenerations', 20)
+        && isOptionalList(data, 'generationHistory', 20)
         && (('activityGenerations' in data && data.activityGenerations.size() > 0)
           || ('generation' in data && data.generation != ''))
-        && (!('description' in data) || data.description is string)
-        && (!('github' in data) || (data.github is string && (data.github == '' || data.github.matches('https?://.+'))))
-        && (!('linkedin' in data) || (data.linkedin is string && (data.linkedin == '' || data.linkedin.matches('https?://.+'))))
-        && (!('website' in data) || (data.website is string && (data.website == '' || data.website.matches('https?://.+'))))
-        && (!('profileImage' in data) || (data.profileImage is string && (data.profileImage == '' || data.profileImage.matches('https?://.+'))))
+        && isOptionalString(data, 'description', 5000)
+        && isOptionalUrl(data, 'github')
+        && isOptionalUrl(data, 'linkedin')
+        && isOptionalUrl(data, 'website')
+        && isOptionalUrl(data, 'profileImage')
         && (!('order' in data) || data.order is number)
-        && (!data.visible || (
-          existsAfter(/databases/$(database)/documents/internalMetadata/members/documents/$(id))
-          && getAfter(/databases/$(database)/documents/internalMetadata/members/documents/$(id)).data.consentConfirmedAt is timestamp
-          && getAfter(/databases/$(database)/documents/internalMetadata/members/documents/$(id)).data.consentConfirmedBy is string
-        ))
+        && (!data.visible || hasValidMemberConsent(id))
         && hasAuditFields(data);
     }
 
@@ -117,30 +282,59 @@ service cloud.firestore {
           'title', 'description', 'startDate', 'endDate', 'endTime', 'applyUrl', 'status', 'process',
           'roles', 'faq', 'published', 'createdAt', 'updatedAt', 'archivedAt'
         ])
-        && data.title is string && data.description is string
+        && data.keys().hasAll(['title', 'description', 'status', 'published'])
+        && isNonEmptyString(data.title, 300)
+        && isNonEmptyString(data.description, 20000)
         && data.status in ['upcoming', 'open', 'closed']
         && data.published is bool
-        && (!('endTime' in data) || data.endTime == ''
-          || (data.endTime is string && data.endTime.matches('([01][0-9]|2[0-3]):[0-5][0-9]')
-            && 'endDate' in data && data.endDate is string
-            && data.endDate.matches('[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])')))
-        && (!('applyUrl' in data) || (data.applyUrl is string && (data.applyUrl == '' || data.applyUrl.matches('https?://.+'))))
-        && (!('process' in data) || data.process is list)
-        && (!('roles' in data) || (data.roles is list && data.roles.hasOnly(['Member', 'Team Member'])))
-        && (!('faq' in data) || data.faq is list)
+        && (!('endTime' in data) || (data.endTime is string && (data.endTime == ''
+          || (data.endTime.matches('([01][0-9]|2[0-3]):[0-5][0-9]')
+            && 'endDate' in data && isValidIsoDate(data.endDate)))))
+        && isOptionalUrl(data, 'applyUrl')
+        && isOptionalList(data, 'process', 20)
+        && (!('roles' in data) || (data.roles is list && data.roles.size() <= 5 && data.roles.hasOnly(['Member', 'Team Member'])))
+        && isOptionalList(data, 'faq', 50)
         && (data.status != 'open' || ('applyUrl' in data && data.applyUrl != ''))
         && hasValidDates(data) && hasAuditFields(data);
     }
 
     function isValidGeneration(data) {
       return data.keys().hasOnly(['label', 'published', 'order', 'createdAt', 'updatedAt', 'archivedAt'])
-        && data.label is string && data.published is bool
+        && data.keys().hasAll(['label', 'published'])
+        && isNonEmptyString(data.label, 120)
+        && data.published is bool
         && (!('order' in data) || data.order is number)
         && hasAuditFields(data);
     }
 
+    function isValidCurrentGeneration(data) {
+      return data.keys().hasOnly(['generationId', 'label', 'published', 'updatedAt'])
+        && data.keys().hasAll(['generationId', 'label', 'published', 'updatedAt'])
+        && isNonEmptyString(data.generationId, 120)
+        && isNonEmptyString(data.label, 120)
+        && data.published == true
+        && data.updatedAt is timestamp
+        && catalogMatchesCurrent(data);
+    }
+
+    function isValidInternalMetadata(data, collectionId, id) {
+      return collectionId in ['members', 'activities', 'projects', 'recruitment', 'generations']
+        && data.keys().hasOnly(['createdBy', 'updatedBy', 'archivedBy', 'consentConfirmedAt', 'consentConfirmedBy'])
+        && isOptionalString(data, 'createdBy', 256)
+        && isOptionalString(data, 'updatedBy', 256)
+        && isOptionalString(data, 'archivedBy', 256)
+        && (collectionId == 'members' || !('consentConfirmedAt' in data || 'consentConfirmedBy' in data))
+        && (!('consentConfirmedAt' in data) || data.consentConfirmedAt is timestamp)
+        && isOptionalString(data, 'consentConfirmedBy', 256)
+        && (!requiresMemberConsent(collectionId, id) || hasValidConsentData(data));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
     match /users/{uid} {
-      allow read: if request.auth != null && request.auth.uid == uid;
+      allow read: if isOwner(uid);
       allow write: if false;
     }
 
@@ -172,13 +366,7 @@ service cloud.firestore {
 
     match /generations/current {
       allow read: if true;
-      allow create, update: if isEditor()
-        && request.resource.data.keys().hasOnly(['generationId', 'label', 'published', 'updatedAt'])
-        && request.resource.data.generationId is string
-        && request.resource.data.label is string
-        && request.resource.data.published == true
-        && request.resource.data.updatedAt is timestamp
-        && catalogMatchesCurrent(request.resource.data);
+      allow create, update: if isEditor() && isValidCurrentGeneration(request.resource.data);
       allow delete: if false;
     }
 
@@ -191,16 +379,13 @@ service cloud.firestore {
 
     match /internalMetadata/{collectionId}/documents/{id} {
       allow read: if isEditor() && collectionId in ['members', 'activities', 'projects', 'recruitment', 'generations'];
-      allow create, update: if isEditor()
-        && collectionId in ['members', 'activities', 'projects', 'recruitment', 'generations']
-        && request.resource.data.keys().hasOnly(['createdBy', 'updatedBy', 'archivedBy', 'consentConfirmedAt', 'consentConfirmedBy'])
-        && (!('createdBy' in request.resource.data) || request.resource.data.createdBy is string)
-        && (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy is string)
-        && (!('archivedBy' in request.resource.data) || request.resource.data.archivedBy is string)
-        && (collectionId == 'members' || !('consentConfirmedAt' in request.resource.data || 'consentConfirmedBy' in request.resource.data))
-        && (!('consentConfirmedAt' in request.resource.data) || request.resource.data.consentConfirmedAt is timestamp)
-        && (!('consentConfirmedBy' in request.resource.data) || request.resource.data.consentConfirmedBy is string);
+      allow create, update: if isEditor() && isValidInternalMetadata(request.resource.data, collectionId, id);
       allow delete: if false;
+    }
+
+    // Default deny for all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

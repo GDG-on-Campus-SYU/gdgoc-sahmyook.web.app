@@ -71,10 +71,12 @@ export function setAdminArchived(original: DocumentSnapshot, archived: boolean, 
       const current = await transaction.get(doc(target.parent, "current"));
       if (current.data()?.generationId === target.id) throw new AdminConflict("현재 기수는 보관할 수 없습니다. 먼저 다른 기수를 현재로 설정해 주세요.");
     }
+    const isMember = target.parent.id === "members";
     transaction.update(target, {
-      [target.parent.id === "members" ? "visible" : "published"]: false,
+      [isMember ? "visible" : "published"]: false,
       archivedAt: archived ? serverTimestamp() : deleteField(),
       updatedAt: serverTimestamp(), createdBy: deleteField(), updatedBy: deleteField(), archivedBy: deleteField(),
+      ...(isMember ? { consentConfirmedAt: deleteField(), consentConfirmedBy: deleteField() } : {}),
     });
     transaction.set(metadataRef(target), {
       archivedBy: archived ? userId : deleteField(), updatedBy: userId,

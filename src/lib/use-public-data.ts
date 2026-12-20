@@ -10,11 +10,10 @@ export function usePublicCollection<T>(
   enabled = true,
   featuredCount = 0,
 ) {
-  const [items, setItems] = useState<T[]>([]);
-  const [cached, setCached] = useState(false);
-  const [loading, setLoading] = useState(Boolean(db) && enabled);
-  const [error, setError] = useState(false);
+  const key = `${collectionName}/${visibilityField}/${featuredCount}`;
+  const [state, setState] = useState<{ key: string; items: T[]; cached: boolean; loaded: boolean; error: boolean }>();
   const [attempt, setAttempt] = useState(0);
+  const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     if (!db || !enabled) return;
@@ -23,16 +22,32 @@ export function usePublicCollection<T>(
     readPublicCollection<T>(db, collectionName, visibilityField, featuredCount)
       .then((result) => {
         if (!active) return;
-        setItems(result.items);
-        setCached(result.cached);
+        setState({ key, items: result.items, cached: result.cached, loaded: true, error: false });
       })
-      .catch(() => active && setError(true))
-      .finally(() => active && setLoading(false));
+      .catch(() => {
+        if (!active) return;
+        setState((previous) => previous?.key === key && previous.loaded
+          ? { ...previous, cached: true, error: true }
+          : { key, items: [], cached: false, loaded: false, error: true });
+      })
+      .finally(() => { if (active) setRetrying(false); });
 
     return () => { active = false; };
-  }, [collectionName, visibilityField, enabled, attempt, featuredCount]);
+  }, [collectionName, visibilityField, enabled, attempt, featuredCount, key]);
 
-  return { items, cached, loading, error, retry: () => { setError(false); setLoading(true); setAttempt((value) => value + 1); } };
+  const retry = () => {
+    setRetrying(true);
+    setAttempt((value) => value + 1);
+  };
+  if (!db || !enabled) return { items: [] as T[], cached: false, loading: false, error: false, retry };
+  const current = state?.key === key ? state : undefined;
+  return {
+    items: current?.items ?? ([] as T[]),
+    cached: current?.cached ?? false,
+    loading: !current || (retrying && !current.loaded),
+    error: Boolean(current?.error && !current.loaded),
+    retry,
+  };
 }
 
 export function usePublicDocument<T>(collectionName: string, id: string | null, lookupSlug = false) {

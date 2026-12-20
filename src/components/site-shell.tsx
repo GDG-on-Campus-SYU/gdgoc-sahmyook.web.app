@@ -48,13 +48,13 @@ export function SiteFooter() {
         </div>
         <div className="footer-links">
           <strong>커뮤니티</strong>
-          <TrackedLink href="https://gdg.community.dev/gdg-on-campus-sahmyook-university-seoul-south-korea/" event="chapter_visit_click" external>공식 챕터 페이지 ↗</TrackedLink>
-          <TrackedLink href="https://github.com/orgs/GDG-on-Campus-SYU/" event="github_click" external>GitHub ↗</TrackedLink>
-          <TrackedLink href="mailto:dscsahmyook@gmail.com" event="contact_click">문의 이메일 ↗</TrackedLink>
+          <TrackedLink href="https://gdg.community.dev/gdg-on-campus-sahmyook-university-seoul-south-korea/" event="chapter_visit_click" external>공식 챕터 페이지 <span aria-hidden="true">↗</span></TrackedLink>
+          <TrackedLink href="https://github.com/orgs/GDG-on-Campus-SYU/" event="github_click" external>GitHub <span aria-hidden="true">↗</span></TrackedLink>
+          <TrackedLink href="mailto:dscsahmyook@gmail.com" event="contact_click">문의 이메일</TrackedLink>
           <a href="https://developers.google.com/community" target="_blank" rel="noopener noreferrer">
             GDG on Campus <span aria-hidden="true">↗</span>
           </a>
-          <a href="https://gdg.community.dev/participation-terms/" target="_blank" rel="noopener noreferrer">행사 참여 기준 ↗</a>
+          <a href="https://gdg.community.dev/participation-terms/" target="_blank" rel="noopener noreferrer">행사 참여 기준 <span aria-hidden="true">↗</span></a>
           <Link href="/privacy/">방문 분석 안내·설정</Link>
         </div>
       </div>
