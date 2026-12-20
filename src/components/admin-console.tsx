@@ -3,12 +3,12 @@
 import Image from "next/image";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { GoogleAuthProvider, User, onAuthStateChanged, signInWithPopup, signOut } from "firebase/auth";
-import { collection, deleteField, doc, getDocFromServer, getDocs, getDocsFromServer, type DocumentSnapshot } from "firebase/firestore";
+import { collection, deleteField, doc, getDocFromServer, getDocsFromServer, type DocumentSnapshot } from "firebase/firestore";
 import { adminCollections, AdminCollection, AdminField } from "@/lib/admin-config";
 import { AdminConflict, saveAdminDocument, setAdminArchived, setAdminCurrent } from "@/lib/admin-writes";
 import { auth } from "@/lib/admin-auth";
 import { db, isFirebaseConfigured } from "@/lib/firebase";
-import { loadCurrentGeneration } from "@/lib/use-current-generation";
+import { loadAdminCurrentGeneration } from "@/lib/use-current-generation";
 import { archiveHref } from "@/lib/public-archive";
 import { isHttpUrl, parseActivityLinks, readLinkTitles } from "@/lib/activity-links";
 import { effectiveRecruitmentStatus, recruitmentStatusLabels, validRecruitmentEndTime, type RecruitmentSchedule } from "@/lib/recruitment-status";
@@ -31,6 +31,23 @@ type Visibility = Exclude<keyof typeof visibilityLabels, "all">;
 function contentVisibility(item: DocumentRecord, publicField: string): Visibility {
   if (item.archivedAt) return "archived";
   return item[publicField] === true ? "published" : "private";
+}
+
+function subjectParticle(word: string) {
+  const code = word.charCodeAt(word.length - 1);
+  return code >= 0xac00 && code <= 0xd7a3 && (code - 0xac00) % 28 === 0 ? "가" : "이";
+}
+
+function canonicalFormValues(values: FormValues) {
+  return Object.fromEntries(Object.entries(values).map(([key, value]) => {
+    if (key === "activityGenerations" && Array.isArray(value)) {
+      return [key, [...value].filter((item): item is string => typeof item === "string").sort()];
+    }
+    if (key === "generationHistory" && Array.isArray(value)) {
+      return [key, [...value].filter(isGenerationHistoryItem).sort((a, b) => a.generationId.localeCompare(b.generationId))];
+    }
+    return [key, value];
+  }));
 }
 
 function AdminBrand() {
@@ -97,7 +114,7 @@ function LoginState() {
         <h1>운영진 로그인</h1>
         <p>등록된 운영진 Google 계정으로 로그인해 주세요.</p>
         {error && <p className="form-error" role="alert">{error}</p>}
-        <button className="button" onClick={login}>Google 계정으로 로그인</button>
+        <button type="button" className="button" onClick={login}>Google 계정으로 로그인</button>
       </div>
     </section>
   );
@@ -119,7 +136,7 @@ function DeniedState({ user }: { user: User }) {
       <p className="eyebrow">Access denied</p>
       <h1>관리 권한이 없습니다</h1>
       <p>{user.email} 계정은 Firestore의 <code>users/{user.uid}</code>에 admin 또는 editor 역할이 필요합니다.</p>
-      <button className="button button-secondary" onClick={() => auth && signOut(auth)}>다른 계정으로 로그인</button>
+      <button type="button" className="button button-secondary" onClick={() => auth && signOut(auth)}>다른 계정으로 로그인</button>
     </section>
   );
 }
@@ -130,7 +147,7 @@ function AdminErrorState({ user, onRetry }: { user: User; onRetry: () => void })
       <p className="eyebrow">Connection error</p>
       <h1>권한을 확인하지 못했습니다</h1>
       <p>{user.email} 계정의 권한을 확인할 수 없습니다. 연결을 확인한 뒤 다시 시도해 주세요.</p>
-      <div className="button-row"><button className="button" onClick={onRetry}>권한 다시 확인</button><button className="button button-secondary" onClick={() => auth && signOut(auth)}>다른 계정으로 로그인</button></div>
+      <div className="button-row"><button type="button" className="button" onClick={onRetry}>권한 다시 확인</button><button type="button" className="button button-secondary" onClick={() => auth && signOut(auth)}>다른 계정으로 로그인</button></div>
     </section>
   );
 }
@@ -143,9 +160,11 @@ function Editor({ user, role }: { user: User; role: string }) {
   const [active, setActive] = useState(adminCollections[0]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const busy = saving || changing;
 
   function leave(action: () => void) {
-    if (saving) return;
+    if (busy) return;
     if (dirty && !window.confirm("저장하지 않은 변경사항을 버릴까요?")) return;
     setDirty(false);
     action();
@@ -157,22 +176,22 @@ function Editor({ user, role }: { user: User; role: string }) {
         <AdminBrand />
         <nav aria-label="관리 메뉴">
           {adminCollections.map((item) => (
-            <button key={item.name} disabled={saving} className={active.name === item.name ? "active" : ""} aria-current={active.name === item.name ? "page" : undefined} onClick={() => item.name !== active.name && leave(() => setActive(item))}>{item.label}</button>
+            <button type="button" key={item.name} disabled={busy} className={active.name === item.name ? "active" : ""} aria-current={active.name === item.name ? "page" : undefined} onClick={() => item.name !== active.name && leave(() => setActive(item))}>{item.label}</button>
           ))}
         </nav>
         <div className="admin-user">
           <a href="/" target="_blank" rel="noopener noreferrer">공개 사이트 <span aria-hidden="true">↗</span></a>
-          <div className="admin-account"><span>{user.email}</span><small>{role === "admin" ? "관리자" : "편집자"}</small><button disabled={saving} onClick={() => leave(() => { if (auth) void signOut(auth); })}>로그아웃</button></div>
+          <div className="admin-account"><span title={user.email || undefined}>{user.email}</span><small>{role === "admin" ? "관리자" : "편집자"}</small><button type="button" disabled={busy} onClick={() => leave(() => { if (auth) void signOut(auth); })}>로그아웃</button></div>
         </div>
       </aside>
-      <div className="admin-main"><CollectionEditor key={active.name} config={active} userId={user.uid} dirty={dirty} onDirtyChange={setDirty} saving={saving} onSavingChange={setSaving} /></div>
+      <div className="admin-main"><CollectionEditor key={active.name} config={active} userId={user.uid} dirty={dirty} onDirtyChange={setDirty} saving={saving} onSavingChange={setSaving} changing={changing} onChangingChange={setChanging} /></div>
     </div>
   );
 }
 
 type SaveState = { saving: boolean; onSavingChange: (saving: boolean) => void };
 
-function CollectionEditor({ config, userId, dirty, onDirtyChange, saving, onSavingChange }: { config: AdminCollection; userId: string; dirty: boolean; onDirtyChange: (dirty: boolean) => void } & SaveState) {
+function CollectionEditor({ config, userId, dirty, onDirtyChange, saving, onSavingChange, changing, onChangingChange }: { config: AdminCollection; userId: string; dirty: boolean; onDirtyChange: (dirty: boolean) => void; changing: boolean; onChangingChange: (changing: boolean) => void } & SaveState) {
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [editing, setEditing] = useState<DocumentRecord | null | undefined>(undefined);
   const [formSession, setFormSession] = useState(0);
@@ -185,7 +204,6 @@ function CollectionEditor({ config, userId, dirty, onDirtyChange, saving, onSavi
   const [publicHref, setPublicHref] = useState("");
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
-  const [changing, setChanging] = useState(false);
   const [search, setSearch] = useState("");
   const [visibility, setVisibility] = useState<keyof typeof visibilityLabels>("all");
   const [recruitmentGeneration, setRecruitmentGeneration] = useState("");
@@ -194,7 +212,7 @@ function CollectionEditor({ config, userId, dirty, onDirtyChange, saving, onSavi
   const currentGeneration = config.name === "generations" ? documents.find((item) => item.id === "current") : undefined;
   const currentCatalog = currentGeneration && documents.find((item) => item.id === currentGeneration.generationId);
   const editableDocuments = config.name === "generations" ? documents.filter((item) => item.id !== "current") : documents;
-  const currentRecruitment = config.name === "recruitment" ? documents.find((item) => item.id === recruitmentGeneration) : undefined;
+  const currentRecruitment = config.name === "recruitment" && recruitmentGeneration ? documents.find((item) => item.id === recruitmentGeneration) : undefined;
   const schedules = useMemo(() => config.name === "recruitment" ? documents.map(recruitmentSchedule) : [], [config.name, documents]);
   const now = useRecruitmentNow(schedules);
   const filteredDocuments = useMemo(() => {
@@ -218,7 +236,7 @@ function CollectionEditor({ config, userId, dirty, onDirtyChange, saving, onSavi
     const activeDb = db;
     Promise.all([
       getDocsFromServer(collection(activeDb, config.name)),
-      config.name === "recruitment" ? loadCurrentGeneration() : null,
+      config.name === "recruitment" ? loadAdminCurrentGeneration() : null,
     ])
       .then(([snapshot, generation]) => {
         if (!active) return;
@@ -232,7 +250,7 @@ function CollectionEditor({ config, userId, dirty, onDirtyChange, saving, onSavi
   }, [config.name, loadAttempt]);
 
   function openEditor(document: DocumentRecord | null, focusKey: string) {
-    if (saving) return;
+    if (saving || changing) return;
     if (dirty && !window.confirm("저장하지 않은 변경사항을 버릴까요?")) return;
     onDirtyChange(false);
     setMessage("");
@@ -262,7 +280,7 @@ function CollectionEditor({ config, userId, dirty, onDirtyChange, saving, onSavi
     if (archived && !window.confirm(`“${String(item[config.titleField] || item.id)}” 항목을 보관 처리할까요? 공개 화면에서는 즉시 숨겨집니다.`)) return;
     setActionError("");
     setPublicHref("");
-    setChanging(true);
+    onChangingChange(true);
     try {
       await setAdminArchived(item.snapshot, archived, userId);
       setMessage(archived ? "보관 처리했습니다." : "비공개 초안으로 복원했습니다.");
@@ -270,7 +288,7 @@ function CollectionEditor({ config, userId, dirty, onDirtyChange, saving, onSavi
     } catch (error) {
       if (error instanceof AdminConflict) load();
       setActionError(error instanceof AdminConflict ? error.message : "보관 상태를 변경하지 못했습니다. Firestore 권한과 연결을 확인해 주세요.");
-    } finally { setChanging(false); }
+    } finally { onChangingChange(false); }
   }
 
   async function setCurrent(item: DocumentRecord) {
@@ -280,7 +298,7 @@ function CollectionEditor({ config, userId, dirty, onDirtyChange, saving, onSavi
       return;
     }
     setActionError("");
-    setChanging(true);
+    onChangingChange(true);
     try {
       await setAdminCurrent(item.snapshot, currentGeneration?.snapshot ?? null, userId);
       setMessage("현재 기수를 변경했습니다.");
@@ -288,24 +306,27 @@ function CollectionEditor({ config, userId, dirty, onDirtyChange, saving, onSavi
     } catch (error) {
       if (error instanceof AdminConflict) load();
       setActionError(error instanceof AdminConflict ? error.message : "현재 기수를 변경하지 못했습니다. Firestore 권한을 확인해 주세요.");
-    } finally { setChanging(false); }
+    } finally { onChangingChange(false); }
   }
+
+  const missingRecruitmentGeneration = config.name === "recruitment" && loaded && !loading && !loadError && !recruitmentGeneration;
 
   return (
     <>
       <header className={`admin-heading${editing !== undefined ? " admin-heading-editing" : ""}`}>
         <h1>{config.label}</h1>
-        {editing === undefined && <button className="button" data-focus-key="new" disabled={saving || changing || (config.name === "recruitment" && (loading || Boolean(loadError)))} onClick={() => {
+        {editing === undefined && <button type="button" className="button" data-focus-key="new" disabled={saving || changing || (config.name === "recruitment" && (loading || Boolean(loadError) || !recruitmentGeneration))} onClick={() => {
           if (currentRecruitment?.archivedAt) void changeArchive(currentRecruitment, false);
           else openEditor(currentRecruitment ?? null, "new");
         }}>{currentRecruitment ? currentRecruitment.archivedAt ? "현재 기수 모집 복원" : "현재 기수 모집 수정" : <><span aria-hidden="true">＋</span>{`새 ${config.singular} 추가`}</>}</button>}
       </header>
       <div className={`admin-feedback${saving || message ? "" : " visually-hidden"}`}>
         <p role="status">{saving ? "변경사항을 저장하는 중입니다." : message}</p>
-        {publicHref && <a className="text-link" href={publicHref} target="_blank" rel="noopener noreferrer">저장한 공개본 보기 ↗</a>}
+        {publicHref && <a className="text-link" href={publicHref} target="_blank" rel="noopener noreferrer">저장한 공개본 보기 <span aria-hidden="true">↗</span></a>}
       </div>
       {actionError && <p className="form-error" role="alert">{actionError}</p>}
       {loadError && <div className="form-error" role="alert"><p>{loadError}{loaded && " 마지막으로 불러온 목록을 표시합니다."}</p><button type="button" className="button button-secondary" disabled={saving} onClick={load}>목록 다시 시도</button></div>}
+      {missingRecruitmentGeneration && <p className="admin-current-generation" role="status">현재 기수가 설정되지 않았습니다. 먼저 기수 메뉴에서 현재 기수를 설정해 주세요.</p>}
       {config.name === "generations" && loaded && <p className="admin-current-generation">현재 기수: <strong>{String(currentCatalog?.label || currentGeneration?.label || currentGeneration?.generationId || "미설정")}</strong></p>}
       {editing !== undefined ? (
         <EditorForm key={formSession} config={config} document={editing} userId={userId} recruitmentGeneration={editingGeneration} isCurrentGeneration={Boolean(editing && currentGeneration?.generationId === editing.id)} onCancel={closeEditor} onRefresh={load} onSaved={(href) => { closeEditor(); setMessage("저장했습니다."); setPublicHref(href); load(); }} onDirtyChange={onDirtyChange} saving={saving} onSavingChange={onSavingChange} />
@@ -335,22 +356,22 @@ function CollectionEditor({ config, userId, dirty, onDirtyChange, saving, onSavi
                 return <tr key={item.id}>
                   <td className="admin-row-title"><strong>{String(item[config.titleField] || "제목 없음")}</strong><code>{item.id}</code></td>
                   <td className="admin-row-visibility"><span className="admin-visibility" data-visibility={visibility}>{visibilityLabels[visibility]}</span></td>
-                  <td className="admin-row-status" data-label="상태">{status}</td>
+                  <td className="admin-row-status" data-label="상태" data-empty={status === "–" ? "true" : undefined}>{status}</td>
                   <td className="admin-row-date" data-label="수정일">{formatTimestamp(item.updatedAt)}</td>
                   <td className="admin-row-actions">
-                    {config.name === "generations" && !archived && item.published === true && !isCurrent && <button disabled={changing} onClick={() => setCurrent(item)}>현재로 설정</button>}
-                    {archived ? <button disabled={changing} onClick={() => changeArchive(item, false)}>복원</button> : <>
-                      <button className="admin-edit-row" disabled={changing} data-focus-key={`edit:${item.id}`} onClick={() => openEditor(item, `edit:${item.id}`)}>수정</button>
-                      {isCurrent ? <small>보관하려면 다른 기수를 먼저 현재로 설정하세요.</small> : <button className="danger" disabled={changing} onClick={() => changeArchive(item, true)}>보관</button>}
+                    {config.name === "generations" && !archived && item.published === true && !isCurrent && <button type="button" disabled={changing} onClick={() => setCurrent(item)}>현재로 설정</button>}
+                    {archived ? <button type="button" disabled={changing} onClick={() => changeArchive(item, false)}>복원</button> : <>
+                      <button type="button" className="admin-edit-row" disabled={changing} data-focus-key={`edit:${item.id}`} onClick={() => openEditor(item, `edit:${item.id}`)}>수정</button>
+                      {isCurrent ? <small>보관하려면 다른 기수를 먼저 현재로 설정하세요.</small> : <button type="button" className="danger" disabled={changing} onClick={() => changeArchive(item, true)}>보관</button>}
                     </>}
                   </td>
                 </tr>;
               })}
             </tbody></table></div>
-          ) : <div className="admin-empty"><h2>조건에 맞는 항목이 없습니다</h2><p>검색어나 공개 상태를 바꿔 보세요.</p></div>}
+          ) : <div className="admin-empty"><h2>조건에 맞는 항목이 없습니다</h2><p>검색어나 공개 상태를 바꿔 보세요.</p><button type="button" className="button button-secondary" onClick={() => { setSearch(""); setVisibility("all"); }}>필터 초기화</button></div>}
         </section>
       ) : !loadError && loaded ? (
-        <div className="admin-empty"><h2>등록된 {config.singular}이 없습니다</h2><p>위의 추가 버튼으로 첫 항목을 등록할 수 있습니다.</p></div>
+        <div className="admin-empty"><h2>등록된 {config.singular}{subjectParticle(config.singular)} 없습니다</h2><p>위의 추가 버튼으로 첫 항목을 등록할 수 있습니다.</p></div>
       ) : null}
     </>
   );
@@ -399,7 +420,7 @@ function EditorForm({ config, document, userId, recruitmentGeneration, isCurrent
   const [error, setError] = useState("");
   const [errorField, setErrorField] = useState("");
   const [conflict, setConflict] = useState(false);
-  const dirty = JSON.stringify(values) !== JSON.stringify(initialValues) || customDocumentId !== (document?.id || "");
+  const dirty = JSON.stringify(canonicalFormValues(values)) !== JSON.stringify(canonicalFormValues(initialValues)) || customDocumentId !== (document?.id || "");
   const memberGenerations = (values.activityGenerations as string[] | undefined) ?? [];
   const history = (values.generationHistory as GenerationHistoryItem[] | undefined) ?? [];
   const selectedHistory = history.filter((item) => memberGenerations.includes(item.generationId));
@@ -452,10 +473,11 @@ function EditorForm({ config, document, userId, recruitmentGeneration, isCurrent
     return () => { active = false; };
   }, [needsGenerationOptions, optionsAttempt]);
 
+  const scheduleFields = new Set(["startDate", "endDate", "endTime"]);
   function update(name: string, value: FormValue) {
     if (savePending.current) return;
     setValues((current) => ({ ...current, [name]: value }));
-    if (errorField === name) { setError(""); setErrorField(""); }
+    if (errorField === name || (scheduleFields.has(name) && scheduleFields.has(errorField))) { setError(""); setErrorField(""); }
   }
 
   function fail(message: string, field = "") {
@@ -546,11 +568,13 @@ function EditorForm({ config, document, userId, recruitmentGeneration, isCurrent
     try {
       if (config.name === "members" && typeof payload.github === "string" && payload.github) {
         const github = normalizeGithub(payload.github);
-        const duplicate = (await getDocs(collection(db, "members"))).docs.find((item) => item.id !== document?.id && normalizeGithub(String(item.data().github || "")) === github);
-        if (!activeSession.current) return;
-        if (duplicate) {
-          fail("같은 GitHub 프로필을 사용하는 구성원이 이미 있습니다.", "github");
-          return;
+        if (github) {
+          const duplicate = (await getDocsFromServer(collection(db, "members"))).docs.find((item) => item.id !== document?.id && normalizeGithub(String(item.data().github || "")) === github);
+          if (!activeSession.current) return;
+          if (duplicate) {
+            fail("같은 GitHub 프로필을 사용하는 구성원이 이미 있습니다.", "github");
+            return;
+          }
         }
       }
       const target = document ? doc(db, config.name, document.id) : documentId.trim()
@@ -613,7 +637,7 @@ function EditorForm({ config, document, userId, recruitmentGeneration, isCurrent
       {error && <p className="form-error" id="admin-form-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
       {removedHistory.length > 0 && <p role="status">저장하면 제외할 기수 이력 · {removedHistory.map((item) => [availableGenerationOptions.find((option) => option.id === item.generationId)?.label || item.generationId, item.role, item.position].filter(Boolean).join(" / ")).join(", ")}</p>}
       {conflict && <button type="button" className="button button-secondary" onClick={cancel}>목록에서 최신 항목 확인</button>}
-      <div className="form-actions"><button type="button" className="button button-secondary" onClick={cancel}>취소</button><button className="button" disabled={saving}>{saving ? "저장 중…" : "변경사항 저장"}</button></div>
+      <div className="form-actions"><button type="button" className="button button-secondary" onClick={cancel}>취소</button><button type="submit" className="button" disabled={saving || conflict}>{saving ? "저장 중…" : "변경사항 저장"}</button></div>
       </fieldset>
     </form>
   );
@@ -629,15 +653,15 @@ function AdminInput({ field, value, generationOptions, selectedGenerations, read
       const existing = history.find((item) => item.generationId === generationId) || { generationId, role: "", position: "" };
       onChange([...history.filter((item) => item.generationId !== generationId), { ...existing, [key]: next }]);
     }
-    return <fieldset className="generation-history field-wide" aria-invalid={invalid || undefined} aria-describedby={invalid ? "admin-form-error" : undefined}>
-      <legend>{field.label}</legend>
+    return <fieldset className="generation-history field-wide" aria-describedby={invalid ? "admin-form-error" : undefined}>
+      <legend>{field.label}<em>신규 기수 필수</em></legend>
       <p>확인된 당시 역할만 입력하세요. 비워 둔 과거 역할은 공개 화면에서 추정하지 않습니다.</p>
       {selectedGenerations.map((generationId) => {
         const entry = history.find((item) => item.generationId === generationId);
         const label = generationOptions.find((item) => item.id === generationId)?.label || generationId;
         return <div className="generation-history-row" key={generationId}>
           <strong>{label}</strong>
-          <label className="field"><span>당시 역할</span><select value={entry?.role || ""} onChange={(event) => updateHistory(generationId, "role", event.target.value)}><option value="">미확인</option><option value="Organizer">Organizer</option><option value="Team Member">Team Member</option><option value="Member">Member</option></select></label>
+          <label className="field"><span>당시 역할</span><select value={entry?.role || ""} aria-invalid={invalid && !entry?.role ? true : undefined} onChange={(event) => updateHistory(generationId, "role", event.target.value)}><option value="">미확인</option><option value="Organizer">Organizer</option><option value="Team Member">Team Member</option><option value="Member">Member</option></select></label>
           <label className="field"><span>당시 담당 분야</span><input value={entry?.position || ""} onChange={(event) => updateHistory(generationId, "position", event.target.value)} /></label>
         </div>;
       })}
@@ -647,7 +671,7 @@ function AdminInput({ field, value, generationOptions, selectedGenerations, read
   if (field.kind === "generation-list" || field.kind === "multi-select") {
     const options = field.kind === "generation-list" ? generationOptions : (field.options || []).map((option) => ({ id: option, label: option }));
     const selected = Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-    return <fieldset className="choice-field field-wide" aria-invalid={invalid || undefined} aria-describedby={invalid ? "admin-form-error" : undefined}><legend>{field.label}{field.required && <em>필수</em>}</legend>{options.map((option) => <label key={option.id}><input type="checkbox" checked={selected.includes(option.id)} onChange={(event) => onChange(event.target.checked ? [...selected, option.id] : selected.filter((item) => item !== option.id))} /><span>{option.label}</span></label>)}</fieldset>;
+    return <fieldset className="choice-field field-wide" aria-describedby={invalid ? "admin-form-error" : undefined}><legend>{field.label}{field.required && <em>필수</em>}</legend>{options.map((option) => <label key={option.id}><input type="checkbox" checked={selected.includes(option.id)} onChange={(event) => onChange(event.target.checked ? [...selected, option.id] : selected.filter((item) => item !== option.id))} /><span>{option.label}</span></label>)}</fieldset>;
   }
 
   const fieldError = invalid ? "admin-form-error" : undefined;
@@ -678,7 +702,7 @@ function FaqEditor({ id, label, items, invalid, onChange }: { id: string; label:
   }
 
   return (
-    <fieldset className="faq-field field-wide" aria-invalid={invalid || undefined} aria-describedby={invalid ? "admin-form-error" : undefined}>
+    <fieldset className="faq-field field-wide" aria-describedby={invalid ? "admin-form-error" : undefined}>
       <legend>{label}</legend>
       {items.map((item, index) => (
         <div className="faq-editor-row" key={index}>

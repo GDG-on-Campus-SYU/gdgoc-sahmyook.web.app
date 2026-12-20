@@ -12,7 +12,7 @@ import { useRecruitmentNow } from "@/lib/use-recruitment-now";
 import { trackAnalyticsEvent } from "@/lib/analytics-consent";
 import { memberRoleForGeneration } from "@/lib/member-presentation";
 import { usePublicCollection } from "@/lib/use-public-data";
-import { activityCategories, allArchiveItems, archiveHref, compareActivities, compareProjects, generationOptions, readArchiveFilters, type ArchiveFilters, type ArchiveName } from "@/lib/public-archive";
+import { activityCategories, allArchiveItems, archiveHref, compareActivities, compareProjects, generationOptions, readArchiveFilters, validDocumentId, type ArchiveFilters, type ArchiveName } from "@/lib/public-archive";
 import { GenerationName } from "@/components/generation-name";
 import { PageHero, SectionHeading } from "@/components/site-shell";
 import type { Activity, Generation, Member, Project, Recruitment } from "@/types/content";
@@ -102,7 +102,7 @@ function FilterSummary({ label, count, filters, onFilter }: { label: string; cou
 
 export function ActivityCollection({ compact = false, filters = allArchiveItems, onFilter }: CollectionProps) {
   const { items, cached, loading, error, retry } = usePublicCollection<Activity>("activities", "published", true, compact ? 3 : 0);
-  const { items: generationItems } = usePublicCollection<Generation>("generations", "published", !compact);
+  const { items: generationItems, error: generationsError, retry: retryGenerations } = usePublicCollection<Generation>("generations", "published", !compact);
   const { category, generation } = filters;
   const generations = useMemo(() => generationOptions(generationItems, items.map((item) => item.generation)), [items, generationItems]);
   const sorted = useMemo(() => [...items].sort(compareActivities), [items]);
@@ -116,6 +116,7 @@ export function ActivityCollection({ compact = false, filters = allArchiveItems,
   return (
     <div>
       {cached && <CachedNotice onRetry={retry} />}
+      {!compact && generationsError && !cached && <GenerationsFallbackNotice onRetry={retryGenerations} />}
       {onFilter && (
         <div className="archive-toolbar">
           <div className="archive-controls">
@@ -155,7 +156,7 @@ export function ActivityCollection({ compact = false, filters = allArchiveItems,
 
 export function ProjectCollection({ compact = false, filters = allArchiveItems, onFilter }: CollectionProps) {
   const { items, cached, loading, error, retry } = usePublicCollection<Project>("projects", "published", true, compact ? 2 : 0);
-  const { items: generationItems } = usePublicCollection<Generation>("generations", "published", !compact);
+  const { items: generationItems, error: generationsError, retry: retryGenerations } = usePublicCollection<Generation>("generations", "published", !compact);
   const { generation } = filters;
   const generations = useMemo(() => generationOptions(generationItems, items.map((item) => item.generation)), [items, generationItems]);
   const sorted = useMemo(() => [...items].sort(compareProjects), [items]);
@@ -170,6 +171,7 @@ export function ProjectCollection({ compact = false, filters = allArchiveItems, 
         ? <SectionHeading title="프로젝트" action={{ href: "/projects/", label: "모든 프로젝트" }} />
         : <h2>프로젝트</h2>)}
       {cached && <CachedNotice onRetry={retry} />}
+      {!compact && generationsError && !cached && <GenerationsFallbackNotice onRetry={retryGenerations} />}
       {onFilter && <div className="archive-toolbar">
         <div className="archive-controls">
           <GenerationSelect label="프로젝트 기수" value={generation} options={generations} onChange={(value) => onFilter({ generation: value })} />
@@ -191,7 +193,7 @@ export function ProjectCollection({ compact = false, filters = allArchiveItems, 
               {project.generation && <p className="project-generation">{compact ? <GenerationName id={project.generation} /> : generations.find(([id]) => id === project.generation)?.[1]}</p>}
               <Heading>{project.title}</Heading>
               <p>{project.summary}</p>
-              {Boolean(project.techStack?.length) && <ul className="tag-list" aria-label="사용 기술">{project.techStack?.map((tech) => <li key={tech}>{tech}</li>)}</ul>}
+              {Boolean(project.techStack?.length) && <ul className="tag-list" aria-label="사용 기술">{project.techStack?.map((tech, index) => <li key={`${tech}-${index}`}>{tech}</li>)}</ul>}
               <Link href={archiveHref("projects", project, filters)} className="text-link" aria-label={`${project.title} 프로젝트 보기`}>프로젝트 보기 <span aria-hidden="true">→</span></Link>
             </div>
           </article>
@@ -208,13 +210,26 @@ function GenerationSelect({ label, value, options, onChange, className = "" }: {
 }
 
 export function PeopleCollection() {
+  return <Suspense fallback={<CollectionLoading text="구성원을 불러오는 중입니다." />}><PeopleCollectionWithFilters /></Suspense>;
+}
+
+function PeopleCollectionWithFilters() {
+  const params = useSearchParams();
+  const rawGeneration = params.get("generation");
+  const generation = validDocumentId(rawGeneration) ? rawGeneration : "All";
   const { items, cached, loading, error, retry } = usePublicCollection<Member>("members", "visible");
-  const { items: generationItems } = usePublicCollection<Generation>("generations");
-  const [generation, setGeneration] = useState("All");
+  const { items: generationItems, error: generationsError, retry: retryGenerations } = usePublicCollection<Generation>("generations");
   const generations = useMemo(() => generationOptions(generationItems, items.flatMap(memberGenerations)), [generationItems, items]);
   const sorted = useMemo(() => [...items]
     .filter((member) => generation === "All" || memberGenerations(member).includes(generation))
     .sort((a, b) => (a.order ?? 999) - (b.order ?? 999) || a.name.localeCompare(b.name, "ko")), [generation, items]);
+
+  function changeGeneration(value: string) {
+    const url = new URL(window.location.href);
+    if (value === "All") url.searchParams.delete("generation");
+    else url.searchParams.set("generation", value);
+    window.history.replaceState(null, "", url);
+  }
 
   if (loading) return <CollectionLoading text="구성원을 불러오는 중입니다." />;
   if (error) return <CollectionError text="구성원 정보를 불러오지 못했습니다." onRetry={retry} />;
@@ -222,14 +237,19 @@ export function PeopleCollection() {
   return (
     <div>
       {cached && <CachedNotice onRetry={retry} />}
-      {generations.length > 0 && (
-        <>
-          <GenerationSelect label="활동 기수" value={generation} options={generations} onChange={setGeneration} className="mobile-filter" />
-          <div className="filter-row desktop-filter" role="group" aria-label="활동 기수 필터">
-            <button className={generation === "All" ? "active" : ""} aria-pressed={generation === "All"} onClick={() => setGeneration("All")}>전체</button>
-            {generations.map(([id, label]) => <button key={id} className={generation === id ? "active" : ""} aria-pressed={generation === id} onClick={() => setGeneration(id)}>{label}</button>)}
+      {generationsError && !cached && <GenerationsFallbackNotice onRetry={retryGenerations} />}
+      {(generations.length > 0 || generation !== "All") && (
+        <div className="archive-toolbar">
+          <div className="archive-controls">
+            <GenerationSelect label="활동 기수" value={generation} options={generations} onChange={changeGeneration} className="mobile-filter" />
+            <div className="filter-row desktop-filter" role="group" aria-label="활동 기수 필터">
+              <button type="button" className={generation === "All" ? "active" : ""} aria-pressed={generation === "All"} onClick={() => changeGeneration("All")}>전체</button>
+              {generation !== "All" && !generations.some(([id]) => id === generation) && <button type="button" className="active" aria-pressed="true" onClick={() => changeGeneration(generation)}>{generation}</button>}
+              {generations.map(([id, label]) => <button type="button" key={id} className={generation === id ? "active" : ""} aria-pressed={generation === id} onClick={() => changeGeneration(id)}>{label}</button>)}
+            </div>
           </div>
-        </>
+          <FilterSummary label="구성원" count={sorted.length} filters={{ generation, category: "All" }} onFilter={(changes) => changeGeneration(changes.generation ?? "All")} />
+        </div>
       )}
       {sorted.length ? (
         <div className="people-grid">
@@ -242,9 +262,9 @@ export function PeopleCollection() {
               {memberGenerations(member).length > 0 && <ul className="member-generations" aria-label={`${member.name} 활동 기수`}>{memberGenerations(member).map((id) => <li key={id}>{generations.find(([generationId]) => generationId === id)?.[1] || id}</li>)}</ul>}
               {member.description && <p className="person-description">{member.description}</p>}
               <div className="social-links">
-                {safeHref(member.github) && <a href={safeHref(member.github)!} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
-                {safeHref(member.linkedin) && <a href={safeHref(member.linkedin)!} target="_blank" rel="noopener noreferrer">LinkedIn ↗</a>}
-                {safeHref(member.website) && <a href={safeHref(member.website)!} target="_blank" rel="noopener noreferrer">Website ↗</a>}
+                {safeHref(member.github) && <a href={safeHref(member.github)!} target="_blank" rel="noopener noreferrer" aria-label={`${member.name}의 GitHub`}>GitHub <span aria-hidden="true">↗</span></a>}
+                {safeHref(member.linkedin) && <a href={safeHref(member.linkedin)!} target="_blank" rel="noopener noreferrer" aria-label={`${member.name}의 LinkedIn`}>LinkedIn <span aria-hidden="true">↗</span></a>}
+                {safeHref(member.website) && <a href={safeHref(member.website)!} target="_blank" rel="noopener noreferrer" aria-label={`${member.name}의 웹사이트`}>Website <span aria-hidden="true">↗</span></a>}
               </div>
             </article>
           );})}
@@ -351,12 +371,17 @@ function CachedNotice({ onRetry }: { onRetry: () => void }) {
   return <div className="inline-notice" role="status"><p>현재 연결할 수 없어 이전에 불러온 목록을 표시합니다.</p><button type="button" className="button button-secondary" onClick={onRetry}>다시 시도</button></div>;
 }
 
+function GenerationsFallbackNotice({ onRetry }: { onRetry: () => void }) {
+  return <div className="inline-notice" role="status"><p>기수 이름을 불러오지 못해 일부 기수가 ID로 표시됩니다.</p><button type="button" className="button button-secondary" onClick={onRetry}>다시 시도</button></div>;
+}
+
 function CollectionError({ text, onRetry }: { text: string; onRetry: () => void }) {
   return <div className="inline-notice" role="alert"><p>{text}</p><button className="button button-secondary" type="button" onClick={onRetry}>다시 시도</button></div>;
 }
 
 function memberGenerations(member: Member) {
-  return member.activityGenerations?.filter(Boolean).length ? member.activityGenerations : member.generation ? [member.generation] : [];
+  const filtered = member.activityGenerations?.filter(Boolean) ?? [];
+  return filtered.length ? [...new Set(filtered)] : member.generation ? [member.generation] : [];
 }
 
 function formatRecruitmentDates({ startDate, endDate, endTime }: Recruitment) {

@@ -120,8 +120,16 @@ export async function verifyAdminWorkflows({ admin, firestore, title, generation
   const filter = admin.getByRole("group", { name: "공개 상태 필터" });
   await filter.getByRole("button", { name: "비공개", exact: true }).click();
   await admin.getByRole("heading", { name: "조건에 맞는 항목이 없습니다" }).waitFor();
+  await button("필터 초기화").click();
+  await edit(title).waitFor();
   await filter.getByRole("button", { name: "공개", exact: true }).click();
   await edit(title).waitFor();
   await filter.getByRole("button", { name: "전체", exact: true }).click();
+  await go("구성원");
+  await edit("편집 검증 구성원").click();
+  await admin.locator("#field-github").fill("https://gitlab.com/non-github-profile");
+  await button("변경사항 저장").click();
+  await admin.getByText("저장했습니다.", { exact: true }).waitFor();
+  await go("활동");
   console.log("Passed 20 responsive admin list/form checks, focus recovery, recruitment and generation actions, list and option retries");
 }

@@ -1,7 +1,6 @@
 "use client";
 
-import { doc, getDoc } from "firebase/firestore";
-import { useEffect, useState } from "react";
+import { doc, getDoc, getDocFromServer } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 
 export type CurrentGeneration = { generationId: string; label: string };
@@ -13,36 +12,27 @@ export const fallbackGeneration: CurrentGeneration = {
 
 let currentGenerationRequest: Promise<CurrentGeneration> | null = null;
 
+function parseGenerationPointer(data: Record<string, unknown> | undefined): CurrentGeneration | null {
+  if (typeof data?.generationId !== "string" || !data.generationId.trim()) return null;
+  const generationId = data.generationId.trim();
+  return {
+    generationId,
+    label: typeof data.label === "string" && data.label.trim() ? data.label.trim() : generationId,
+  };
+}
+
 export function loadCurrentGeneration() {
   if (!db) return Promise.resolve(fallbackGeneration);
   if (!currentGenerationRequest) {
     currentGenerationRequest = getDoc(doc(db, "generations", "current"))
-      .then((snapshot) => {
-        const data = snapshot.data();
-        if (!snapshot.exists() || typeof data?.generationId !== "string" || !data.generationId.trim()) return fallbackGeneration;
-        return {
-          generationId: data.generationId.trim(),
-          label: typeof data.label === "string" && data.label.trim() ? data.label.trim() : data.generationId.trim(),
-        };
-      })
+      .then((snapshot) => (snapshot.exists() ? parseGenerationPointer(snapshot.data()) : null) ?? fallbackGeneration)
       .finally(() => { currentGenerationRequest = null; });
   }
   return currentGenerationRequest;
 }
 
-export function useCurrentGeneration() {
-  const [generation, setGeneration] = useState(fallbackGeneration);
-  const [error, setError] = useState(false);
-  const [loading, setLoading] = useState(Boolean(db));
-
-  useEffect(() => {
-    let active = true;
-    loadCurrentGeneration()
-      .then((value) => active && setGeneration(value))
-      .catch(() => active && setError(true))
-      .finally(() => active && setLoading(false));
-    return () => { active = false; };
-  }, []);
-
-  return { generation, error, loading };
+export async function loadAdminCurrentGeneration(): Promise<CurrentGeneration | null> {
+  if (!db) return null;
+  const snapshot = await getDocFromServer(doc(db, "generations", "current"));
+  return snapshot.exists() ? parseGenerationPointer(snapshot.data()) : null;
 }
